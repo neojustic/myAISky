@@ -1,17 +1,32 @@
 const $ = (id) => document.getElementById(id);
 const fmt = (v, d = 1) => (v === null || v === undefined) ? '-' : Number(v).toFixed(d);
-const SRC = { 'kma': '기상청', 'open-meteo': 'Open-Meteo', 'mock': 'Demo' };
+const SRC = { 'kma': 'Korea Meteorological Administration (KMA)', 'mock': 'Demo data' };
+const SRC_BADGE = { 'kma': 'KMA 초단기실황', 'mock': '데모 데이터' };
+const ICONS = { sunny: '☀️', partly: '⛅', cloudy: '☁️', rain: '🌧️', shower: '🌦️', sleet: '🌨️', snow: '❄️' };
+let lastTemp = null;
+let lastHistoryTop = null;
 
 function render(w) {
   $('s-temp').textContent = fmt(w.temperature) + '°C';
   $('s-city').textContent = w.city;
   $('s-hum').textContent = fmt(w.humidity, 0) + '%';
   $('s-wind').textContent = fmt(w.wind_speed) + ' m/s';
-  $('s-src').textContent = SRC[w.source] || w.source;
+  $('s-src').textContent = w.source_name || SRC[w.source] || w.source;
   $('s-sync').textContent = '마지막 동기화 ' + new Date().toLocaleTimeString('ko-KR');
-  $('big-temp').textContent = fmt(w.temperature) + '°';
+  const big = $('big-temp');
+  big.textContent = fmt(w.temperature) + '°';
+  if (lastTemp !== null && lastTemp !== w.temperature) {
+    big.classList.remove('temp-flash'); void big.offsetWidth; big.classList.add('temp-flash');
+  }
+  lastTemp = w.temperature;
   $('cond').textContent = w.condition;
-  $('meta').textContent = `${w.city} · 습도 ${fmt(w.humidity, 0)}% · 풍속 ${fmt(w.wind_speed)} m/s`;
+  $('hero').dataset.icon = w.icon || 'cloudy';
+  $('hero-icon').textContent = ICONS[w.icon] || '🌡️';
+  const badge = $('src-badge');
+  badge.textContent = SRC_BADGE[w.source] || w.source;
+  badge.classList.toggle('warn', w.source !== 'kma');
+  const rain = (w.precipitation !== null && w.precipitation !== undefined) ? ` · 강수 ${fmt(w.precipitation)}mm` : '';
+  $('meta').textContent = `${w.city} · 습도 ${fmt(w.humidity, 0)}% · 풍속 ${fmt(w.wind_speed)} m/s${rain}`;
   $('obs-time').textContent = '관측 ' + new Date(w.observed_at).toLocaleString('ko-KR');
   drawTrend(w.hourly_trend || []);
 }
@@ -67,9 +82,31 @@ async function call(method, url, btn) {
   }
 }
 
-async function loadWeather() { render(await call('GET', '/api/weather')); }
+async function loadHistory() {
+  try {
+    const h = await (await fetch('/api/history?limit=20')).json();
+    $('h-total').textContent = `weather_logs · ${h.total}건`;
+    const tbody = $('h-rows');
+    tbody.innerHTML = '';
+    if (!h.items.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty">아직 적재된 데이터가 없습니다</td></tr>';
+      return;
+    }
+    const top = h.items[0].id;
+    h.items.forEach(r => {
+      const tr = document.createElement('tr');
+      if (lastHistoryTop !== null && r.id > lastHistoryTop) tr.className = 'new';
+      [r.id, new Date(r.timestamp).toLocaleString('ko-KR'), fmt(r.temperature) + '°C', r.condition]
+        .forEach(v => { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
+      tbody.appendChild(tr);
+    });
+    lastHistoryTop = top;
+  } catch (e) { /* 서버 재시작 중 등 */ }
+}
 
-$('btn-sync').onclick = async (e) => render(await call('POST', '/api/sync', e.currentTarget));
+async function loadWeather() { render(await call('GET', '/api/weather')); loadHistory(); }
+
+$('btn-sync').onclick = async (e) => { render(await call('POST', '/api/sync', e.currentTarget)); loadHistory(); };
 $('btn-report').onclick = async (e) => {
   const r = await call('POST', '/api/report', e.currentTarget);
   render(r.weather);

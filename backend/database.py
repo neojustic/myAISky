@@ -70,6 +70,30 @@ def insert_weather_log(temperature: float, condition: str, timestamp: str) -> We
     return WeatherLogRecord(id=new_id, temperature=temperature, condition=condition, timestamp=timestamp)
 
 
+def insert_weather_log_if_new(
+    temperature: float, condition: str, timestamp: str
+) -> tuple[WeatherLogRecord, bool]:
+    """같은 관측 시각(timestamp) 데이터가 없을 때만 INSERT. (레코드, 새로 넣었는지) 반환.
+
+    BEGIN IMMEDIATE 로 쓰기 잠금을 먼저 잡아, 백그라운드 수집과 API 요청이 동시에
+    들어와도 같은 관측 시각이 두 번 적재되지 않게 한다.
+    """
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT id, temperature, condition, timestamp FROM weather_logs WHERE timestamp = ? LIMIT 1",
+            (str(timestamp),),
+        ).fetchone()
+        if row:
+            return WeatherLogRecord(**dict(row)), False
+        cur = conn.execute(
+            "INSERT INTO weather_logs (temperature, condition, timestamp) VALUES (?, ?, ?)",
+            (float(temperature), str(condition), str(timestamp)),
+        )
+        new_id = cur.lastrowid
+    return WeatherLogRecord(id=new_id, temperature=temperature, condition=condition, timestamp=timestamp), True
+
+
 def list_weather_logs(limit: int = 50, offset: int = 0) -> list[WeatherLogRecord]:
     """최신순 조회."""
     with get_connection() as conn:

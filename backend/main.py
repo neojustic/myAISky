@@ -8,11 +8,13 @@ myAISky - AI Weather & Agent Monitoring Dashboard (FastAPI 백엔드)
 
 from __future__ import annotations
 
+import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -23,7 +25,7 @@ from .database import (
     count_weather_logs,
     get_weather_log,
     init_db,
-    insert_weather_log,
+    insert_weather_log_if_new,
     list_weather_logs,
 )
 from .weather import (
@@ -32,6 +34,7 @@ from .weather import (
     KMA_NX,
     KMA_NY,
     KMA_SERVICE_KEY,
+    KMA_SOURCE_NAME,
     KST,
     LogEntry,
     Report,
@@ -49,6 +52,8 @@ STATIC_DIR = FRONTEND_DIR / "static"
 IMAGES_DIR = FRONTEND_DIR / "images"
 INDEX_HTML = FRONTEND_DIR / "index.html"
 
+COLLECT_INTERVAL = int(os.getenv("MYAISKY_COLLECT_INTERVAL", "600"))  # 자동 적재 주기(초), 0이면 끔
+
 RUN_GUIDE = """
 ==================================================================
  myAISky 서버 실행 안내
@@ -59,14 +64,39 @@ RUN_GUIDE = """
 
  [샌드박스]  uvicorn backend.main:app --host 0.0.0.0 --port 8000
 
- [기상청 API 사용 시]
-   PowerShell : $env:KMA_SERVICE_KEY="발급받은_디코딩_키"
-   bash       : export KMA_SERVICE_KEY="발급받은_디코딩_키"
+ [기상청 API 키]  프로젝트 루트 .env 에 KMA_SERVICE_KEY=... 설정
+                  (또는 환경 변수 KMA_SERVICE_KEY)
 
  API: GET /api/weather · GET /api/logs · POST /api/sync · POST /api/report
       GET/POST /api/history · GET /api/history/{id}
 ==================================================================
 """
+
+
+def store_weather(w: WeatherData) -> WeatherLogRecord | None:
+    """수집한 기상 데이터를 SQLite에 적재 (같은 관측 시각은 한 번만, 데모 데이터는 적재 안 함)."""
+    if w.source == "mock":
+        add_log("데모 데이터는 DB에 적재하지 않음", "WARN")
+        return None
+    record, created = insert_weather_log_if_new(w.temperature, w.condition, w.observed_at)
+    if created:
+        add_log(f"DB 적재 완료 #{record.id}: {record.temperature}°C, {record.condition} ({w.source_name})", "INFO")
+    return record
+
+
+def collect_and_store(force: bool = True) -> tuple[WeatherData, WeatherLogRecord | None]:
+    w = get_current_weather(force=force)
+    return w, store_weather(w)
+
+
+async def auto_collector() -> None:
+    """COLLECT_INTERVAL 마다 기상청 데이터를 수집해 DB에 자동 적재."""
+    while True:
+        try:
+            await asyncio.to_thread(collect_and_store)
+        except Exception as exc:  # noqa: BLE001 - 수집 루프는 죽지 않게
+            add_log(f"자동 수집 실패: {exc}", "ERROR")
+        await asyncio.sleep(COLLECT_INTERVAL)
 
 
 @asynccontextmanager
@@ -76,21 +106,22 @@ async def lifespan(_: FastAPI):
     add_log("myAISky 에이전트 부팅 완료 — 24/7 Sandbox 모드", "AGENT")
     add_log(f"SQLite 적재 허브 준비 완료: {DB_PATH.name} ({count_weather_logs()}건)", "INFO")
     add_log(f"관측 지점: {CITY_NAME} (nx={KMA_NX}, ny={KMA_NY})", "INFO")
-    add_log("기상청 키 감지됨" if KMA_SERVICE_KEY else "기상청 키 없음 → Open-Meteo 우선 사용", "INFO")
+    add_log(f"데이터 소스: {KMA_SOURCE_NAME} 초단기실황(getUltraSrtNcst)", "INFO")
+    if not KMA_SERVICE_KEY:
+        add_log("KMA_SERVICE_KEY 없음 → 데모 데이터만 표시 (DB 적재 안 함)", "WARN")
+    task = None
+    if COLLECT_INTERVAL > 0:
+        add_log(f"자동 수집 시작: {COLLECT_INTERVAL // 60}분 간격으로 DB 적재", "AGENT")
+        task = asyncio.create_task(auto_collector())
     yield
+    if task:
+        task.cancel()
 
 
 app = FastAPI(title="myAISky", description="AI Weather & Agent Monitoring Dashboard", lifespan=lifespan)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.mount("/images", StaticFiles(directory=IMAGES_DIR), name="images")
-
-
-def store_weather(w: WeatherData) -> WeatherLogRecord:
-    """수집한 기상 데이터를 SQLite에 적재."""
-    record = insert_weather_log(w.temperature, w.condition, w.observed_at)
-    add_log(f"DB 적재 완료 #{record.id}: {record.temperature}°C, {record.condition}", "INFO")
-    return record
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +137,10 @@ def dashboard() -> FileResponse:
 # ---------------------------------------------------------------------------
 @app.get("/api/weather", response_model=WeatherData)
 def api_weather() -> WeatherData:
-    return get_current_weather()
+    """현재 날씨 (캐시 사용). 새 관측 시각이면 DB에도 자동 적재."""
+    w = get_current_weather()
+    store_weather(w)
+    return w
 
 
 @app.get("/api/logs", response_model=list[LogEntry])
@@ -118,8 +152,7 @@ def api_logs(limit: int = Query(50, ge=1, le=100)) -> list[LogEntry]:
 def api_sync() -> WeatherData:
     """수동 동기화: 최신 기상 데이터를 받아와 DB에도 적재."""
     add_log("수동 데이터 동기화 요청 수신", "AGENT")
-    w = get_current_weather()
-    store_weather(w)
+    w, _ = collect_and_store(force=True)
     return w
 
 
@@ -150,10 +183,21 @@ class HistoryPage(BaseModel):
 
 
 @app.post("/api/history", response_model=WeatherLogRecord, status_code=201)
-def api_history_collect() -> WeatherLogRecord:
-    """기상 데이터를 새로 받아와 weather_logs 테이블에 적재."""
+def api_history_collect(response: Response) -> WeatherLogRecord:
+    """기상 데이터를 새로 받아와 weather_logs 테이블에 적재.
+
+    201: 새로 적재 / 200: 같은 관측 시각이 이미 있어 기존 레코드 반환 / 503: 기상청 수집 실패
+    """
     add_log("기상 데이터 수집 → DB 적재 요청 수신", "AGENT")
-    return store_weather(get_current_weather())
+    w = get_current_weather(force=True)
+    if w.source == "mock":
+        raise HTTPException(status_code=503, detail="기상청(KMA) 데이터 수집 실패 (데모 데이터는 적재하지 않음)")
+    record, created = insert_weather_log_if_new(w.temperature, w.condition, w.observed_at)
+    if created:
+        add_log(f"DB 적재 완료 #{record.id}: {record.temperature}°C, {record.condition} ({w.source_name})", "INFO")
+    else:
+        response.status_code = 200
+    return record
 
 
 @app.get("/api/history", response_model=HistoryPage)
