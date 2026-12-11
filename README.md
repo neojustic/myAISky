@@ -7,6 +7,8 @@ AI Weather & Agent Monitoring Dashboard — FastAPI 백엔드 + 정적 웹 대�
 ```
 myAISky/
 ├── run.bat                 # 서버 실행 (uvicorn backend.main:app --reload)
+├── run_prod.bat            # 24시간 무인 운영용 실행 (리로드 없음, 종료 시 10초 후 자동 재시작)
+├── scripts/install_service.ps1  # 로그온 시 run_prod.bat 자동 실행 (Windows 작업 스케줄러 등록)
 ├── requirements.txt
 ├── .env.example            # .env 로 복사해 KMA_SERVICE_KEY 설정 (.env 는 git 제외)
 ├── backend/
@@ -29,6 +31,22 @@ run.bat
 ```
 
 브라우저에서 http://127.0.0.1:8000 으로 접속합니다. API 문서는 http://127.0.0.1:8000/docs 에서 볼 수 있습니다.
+
+### 24시간 무인 운영
+
+`run.bat` 은 개발용입니다(`--reload`). 무인 운영에는 `run_prod.bat` 을 Windows 작업 스케줄러로 실행합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_service.ps1            # 등록 (관리자 권한 불필요)
+Start-ScheduledTask -TaskName 'myAISky Server'                                   # 지금 바로 시작
+powershell -ExecutionPolicy Bypass -File scripts\install_service.ps1 -Uninstall  # 등록 해제
+```
+
+- 로그온하면 숨김 창으로 서버가 시작되고, 시간 제한이 없습니다.
+- 서버 프로세스가 죽으면 `run_prod.bat` 이 10초 뒤 다시 띄우고, 작업 자체가 실패하면 작업 스케줄러가 1분마다 재시도합니다.
+- 서버 출력은 `logs/server.log` 에 쌓입니다(git 제외, 접근 로그는 끔).
+- 서버를 완전히 멈추려면 `Stop-ScheduledTask -TaskName 'myAISky Server'` 후, 남은 `uvicorn backend.main:app` python 프로세스를 종료합니다.
+- 개발할 때 `run.bat` 을 쓰려면 먼저 운영 서버를 멈추세요(같은 8000 포트 사용).
 
 ### 기상청 API 키 설정
 

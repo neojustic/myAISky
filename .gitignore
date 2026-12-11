@@ -12,3 +12,6 @@ venv/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Server logs (run_prod.bat)
+logs/
