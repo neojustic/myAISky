@@ -1,0 +1,173 @@
+"""
+myAISky - AI Weather & Agent Monitoring Dashboard (FastAPI 백엔드)
+
+실행 (프로젝트 루트에서):
+    run.bat
+    또는  uvicorn backend.main:app --reload --port 8000
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .database import (
+    DB_PATH,
+    WeatherLogRecord,
+    count_weather_logs,
+    get_weather_log,
+    init_db,
+    insert_weather_log,
+    list_weather_logs,
+)
+from .weather import (
+    AGENT_LOGS,
+    CITY_NAME,
+    KMA_NX,
+    KMA_NY,
+    KMA_SERVICE_KEY,
+    KST,
+    LogEntry,
+    Report,
+    WeatherData,
+    add_log,
+    get_current_weather,
+)
+
+# ---------------------------------------------------------------------------
+# 경로 설정 (실행 위치와 무관하게 이 파일 기준 절대경로 사용)
+# ---------------------------------------------------------------------------
+BASE_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = BASE_DIR / "frontend"
+STATIC_DIR = FRONTEND_DIR / "static"
+IMAGES_DIR = FRONTEND_DIR / "images"
+INDEX_HTML = FRONTEND_DIR / "index.html"
+
+RUN_GUIDE = """
+==================================================================
+ myAISky 서버 실행 안내
+------------------------------------------------------------------
+ [로컬]      pip install -r requirements.txt
+             run.bat   (또는 uvicorn backend.main:app --reload)
+             -> http://127.0.0.1:8000
+
+ [샌드박스]  uvicorn backend.main:app --host 0.0.0.0 --port 8000
+
+ [기상청 API 사용 시]
+   PowerShell : $env:KMA_SERVICE_KEY="발급받은_디코딩_키"
+   bash       : export KMA_SERVICE_KEY="발급받은_디코딩_키"
+
+ API: GET /api/weather · GET /api/logs · POST /api/sync · POST /api/report
+      GET/POST /api/history · GET /api/history/{id}
+==================================================================
+"""
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    print(RUN_GUIDE)
+    init_db()
+    add_log("myAISky 에이전트 부팅 완료 — 24/7 Sandbox 모드", "AGENT")
+    add_log(f"SQLite 적재 허브 준비 완료: {DB_PATH.name} ({count_weather_logs()}건)", "INFO")
+    add_log(f"관측 지점: {CITY_NAME} (nx={KMA_NX}, ny={KMA_NY})", "INFO")
+    add_log("기상청 키 감지됨" if KMA_SERVICE_KEY else "기상청 키 없음 → Open-Meteo 우선 사용", "INFO")
+    yield
+
+
+app = FastAPI(title="myAISky", description="AI Weather & Agent Monitoring Dashboard", lifespan=lifespan)
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/images", StaticFiles(directory=IMAGES_DIR), name="images")
+
+
+def store_weather(w: WeatherData) -> WeatherLogRecord:
+    """수집한 기상 데이터를 SQLite에 적재."""
+    record = insert_weather_log(w.temperature, w.condition, w.observed_at)
+    add_log(f"DB 적재 완료 #{record.id}: {record.temperature}°C, {record.condition}", "INFO")
+    return record
+
+
+# ---------------------------------------------------------------------------
+# 대시보드
+# ---------------------------------------------------------------------------
+@app.get("/", include_in_schema=False)
+def dashboard() -> FileResponse:
+    return FileResponse(INDEX_HTML)
+
+
+# ---------------------------------------------------------------------------
+# 실시간 기상 / 에이전트 API
+# ---------------------------------------------------------------------------
+@app.get("/api/weather", response_model=WeatherData)
+def api_weather() -> WeatherData:
+    return get_current_weather()
+
+
+@app.get("/api/logs", response_model=list[LogEntry])
+def api_logs(limit: int = Query(50, ge=1, le=100)) -> list[LogEntry]:
+    return list(AGENT_LOGS)[-limit:]
+
+
+@app.post("/api/sync", response_model=WeatherData)
+def api_sync() -> WeatherData:
+    """수동 동기화: 최신 기상 데이터를 받아와 DB에도 적재."""
+    add_log("수동 데이터 동기화 요청 수신", "AGENT")
+    w = get_current_weather()
+    store_weather(w)
+    return w
+
+
+@app.post("/api/report", response_model=Report)
+def api_report() -> Report:
+    add_log("리포트 생성 요청 수신 → 분석 시작", "AGENT")
+    w = get_current_weather()
+    temps = [p["temp"] for p in w.hourly_trend]
+    trend_txt = ""
+    if temps:
+        diff = temps[-1] - temps[0]
+        direction = "상승" if diff > 0.5 else "하강" if diff < -0.5 else "보합"
+        trend_txt = f" 12시간 구간 기온은 최저 {min(temps):.1f}°C ~ 최고 {max(temps):.1f}°C, 전반적으로 {direction} 추세입니다."
+    advice = "외출 시 두꺼운 외투를 권장합니다." if w.temperature < 5 else (
+        "가벼운 겉옷이 적당합니다." if w.temperature < 18 else "가벼운 옷차림이 좋습니다.")
+    summary = (f"{w.city} 현재 {w.temperature:.1f}°C, {w.condition}, 습도 {w.humidity or 0:.0f}%, "
+               f"풍속 {w.wind_speed or 0:.1f}m/s.{trend_txt} {advice}")
+    add_log("리포트 생성 완료", "AGENT")
+    return Report(generated_at=datetime.now(KST).isoformat(), summary=summary, weather=w)
+
+
+# ---------------------------------------------------------------------------
+# SQLite 적재 이력 API
+# ---------------------------------------------------------------------------
+class HistoryPage(BaseModel):
+    total: int
+    items: list[WeatherLogRecord]
+
+
+@app.post("/api/history", response_model=WeatherLogRecord, status_code=201)
+def api_history_collect() -> WeatherLogRecord:
+    """기상 데이터를 새로 받아와 weather_logs 테이블에 적재."""
+    add_log("기상 데이터 수집 → DB 적재 요청 수신", "AGENT")
+    return store_weather(get_current_weather())
+
+
+@app.get("/api/history", response_model=HistoryPage)
+def api_history_list(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> HistoryPage:
+    """적재된 기상 이력 조회 (최신순)."""
+    return HistoryPage(total=count_weather_logs(), items=list_weather_logs(limit, offset))
+
+
+@app.get("/api/history/{log_id}", response_model=WeatherLogRecord)
+def api_history_get(log_id: int) -> WeatherLogRecord:
+    record = get_weather_log(log_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"weather_logs id={log_id} 없음")
+    return record

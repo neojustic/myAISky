@@ -6,3 +6,9 @@ venv/
 .vscode/
 .idea/
 .DS_Store
+
+# SQLite (local runtime data)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

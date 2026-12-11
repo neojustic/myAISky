@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>myAISky · AI Weather & Agent Monitoring</title>
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>my<span>AI</span>Sky</h1>
+      <p class="subtitle">AI Weather &amp; Agent Monitoring Dashboard</p>
+    </div>
+    <div class="badge"><span class="dot"></span>24/7 Sandbox Active</div>
+  </header>
+
+  <section class="stats">
+    <div class="card"><div class="stat-label">현재 기온</div><div class="stat-value" id="s-temp">--</div><div class="stat-sub" id="s-city">-</div></div>
+    <div class="card"><div class="stat-label">습도</div><div class="stat-value" id="s-hum">--</div><div class="stat-sub">Relative Humidity</div></div>
+    <div class="card"><div class="stat-label">풍속</div><div class="stat-value" id="s-wind">--</div><div class="stat-sub">Wind Speed</div></div>
+    <div class="card"><div class="stat-label">데이터 소스</div><div class="stat-value" id="s-src" style="font-size:22px">--</div><div class="stat-sub" id="s-sync">마지막 동기화 -</div></div>
+  </section>
+
+  <section class="main">
+    <div class="card">
+      <h2>실시간 기상 데이터 분석 <small id="obs-time"></small></h2>
+      <div class="analysis">
+        <div class="big-temp" id="big-temp">--°</div>
+        <div>
+          <div class="cond" id="cond">불러오는 중…</div>
+          <div class="meta" id="meta"></div>
+        </div>
+      </div>
+      <h2>온도 트렌드 <small>12시간</small></h2>
+      <svg id="trend" viewBox="0 0 600 200" preserveAspectRatio="none"></svg>
+    </div>
+
+    <div class="log-panel">
+      <h2>AI 에이전트 실시간 로그 <small>auto-refresh 5s</small></h2>
+      <div id="logs"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Manual Control Panel <small>수동 제어</small></h2>
+    <div class="controls">
+      <button class="btn btn-primary" id="btn-sync">⟳ 데이터 동기화</button>
+      <button class="btn btn-accent" id="btn-report">📝 리포트 생성</button>
+      <label class="auto"><input type="checkbox" id="auto" checked> 60초 자동 동기화</label>
+    </div>
+    <div id="report"></div>
+  </section>
+</div>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>
