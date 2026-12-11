@@ -78,6 +78,8 @@ def store_weather(w: WeatherData) -> WeatherLogRecord | None:
     if w.source == "mock":
         add_log("데모 데이터는 DB에 적재하지 않음", "WARN")
         return None
+    if w.stale:  # 캐시 폴백 데이터는 새 관측이 아니므로 적재하지 않음
+        return None
     record, created = insert_weather_log_if_new(w.temperature, w.condition, w.observed_at)
     if created:
         add_log(f"DB 적재 완료 #{record.id}: {record.temperature}°C, {record.condition} ({w.source_name})", "INFO")
@@ -190,8 +192,8 @@ def api_history_collect(response: Response) -> WeatherLogRecord:
     """
     add_log("기상 데이터 수집 → DB 적재 요청 수신", "AGENT")
     w = get_current_weather(force=True)
-    if w.source == "mock":
-        raise HTTPException(status_code=503, detail="기상청(KMA) 데이터 수집 실패 (데모 데이터는 적재하지 않음)")
+    if w.source == "mock" or w.stale:
+        raise HTTPException(status_code=503, detail="기상청(KMA) 데이터 수집 실패 (데모/캐시 데이터는 적재하지 않음)")
     record, created = insert_weather_log_if_new(w.temperature, w.condition, w.observed_at)
     if created:
         add_log(f"DB 적재 완료 #{record.id}: {record.temperature}°C, {record.condition} ({w.source_name})", "INFO")

@@ -23,8 +23,8 @@ function render(w) {
   $('hero').dataset.icon = w.icon || 'cloudy';
   $('hero-icon').textContent = ICONS[w.icon] || '🌡️';
   const badge = $('src-badge');
-  badge.textContent = SRC_BADGE[w.source] || w.source;
-  badge.classList.toggle('warn', w.source !== 'kma');
+  badge.textContent = (SRC_BADGE[w.source] || w.source) + (w.stale ? ' (캐시)' : '');
+  badge.classList.toggle('warn', w.source !== 'kma' || !!w.stale);
   const rain = (w.precipitation !== null && w.precipitation !== undefined) ? ` · 강수 ${fmt(w.precipitation)}mm` : '';
   $('meta').textContent = `${w.city} · 습도 ${fmt(w.humidity, 0)}% · 풍속 ${fmt(w.wind_speed)} m/s${rain}`;
   $('obs-time').textContent = '관측 ' + new Date(w.observed_at).toLocaleString('ko-KR');
